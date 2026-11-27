@@ -296,7 +296,7 @@ python -m AgenticArxiv.benchmark.run_benchmark --task-set expanded --split iid_t
 
 ## 🔗 関連リソース
 
-- **ドキュメント**：[ツールセットの進化設計](docs/toolset_evolution.md) · [多粒度報酬](docs/multigranular_rl.md) · [指標の統計](docs/metric_stats.md) · [ロードマップの調査ノート](docs/roadmap_notes.md) · [TRL ドキュメント](https://huggingface.co/docs/trl/)
+- **ドキュメント**：[ツールセットの進化設計](docs/toolset_evolution.md) · [多粒度報酬](docs/multigranular_rl.md) · [指標の統計](docs/metric_stats.md) · [ロードマップの調査ノート](docs/roadmap_notes.md) · [TRL ドキュメント](https://huggingface.co/docs/trl/) · [Docker トレーニング](docs/docker-training.md)
 - **手法に関する論文**：RLVR、DPO（Stanford、2023）、[On-Policy Distillation（Thinking Machines、2025）](https://thinkingmachines.ai/blog/on-policy-distillation/)、[GKD（arXiv:2306.13649）](https://arxiv.org/abs/2306.13649)
 - **元プロジェクト**：[AgenticArXiv](https://github.com/Algorineko/AgenticArXiv)（Web アプリ版、FastAPI + Vue3 + MySQL）
 

@@ -17,11 +17,44 @@ torch 2.5.x）时，仅仅 ``from trl import ...`` 就会直接崩溃：:
 from __future__ import annotations
 
 import logging
+import os
+import tempfile
 
 logger = logging.getLogger(__name__)
 
 # 目标：早期是 torch.distributed.fsdp.FSDPModule
 _ATTACH_TARGET: str = "torch.distributed.fsdp"
+
+
+def ensure_vllm_block() -> bool:
+    """AA_RL_BLOCK_VLLM=1 时把 vllm 换成空壳包，阻止 trl 的 vllm 探测/补丁路径。
+
+    背景（docs/edge-vlm-posttrain.md）：TRL 0.29 只支持 vLLM 0.10.2–0.12.0，
+    平台定制版 0.6.2 装在一起会让 ``import trl`` 失败——trl/_compat.py 的
+    vllm 补丁只捕获 ImportError，而 vllm 0.6.2 在 import 时就调用
+    ``torch.ones(1).cuda()``，无 GPU（或 HIP 初始化失败）时抛 RuntimeError
+    直接炸掉 trl 导入。
+
+    做法：往 sys.path[0] 放一个空的 ``vllm`` 包目录并让它抢在真实 site-packages
+    之前被找到。trl 的版本检查读到真实 dist-info 的 0.6.2 → 判定低于 0.11.1 →
+    ``import vllm.model_executor...`` 命中空壳 → ModuleNotFoundError（ImportError
+    子类）→ 被 trl 自己的 try/except 捕获 → vllm 相关补丁全部安静跳过。
+    必须在 ``from trl import ...`` 之前调用（所有训练入口已遵守此约定）。
+    """
+    if os.environ.get("AA_RL_BLOCK_VLLM") != "1":
+        return False
+    import sys
+    import importlib.util
+
+    if importlib.util.find_spec("vllm") is None or "vllm" in sys.modules:
+        return False
+    stub_root = tempfile.mkdtemp(prefix="aa-vllm-block-")
+    os.makedirs(os.path.join(stub_root, "vllm"), exist_ok=True)
+    with open(os.path.join(stub_root, "vllm", "__init__.py"), "w", encoding="utf-8") as fh:
+        fh.write("# AA_RL_BLOCK_VLLM=1: vllm 已按 docs/edge-vlm-posttrain.md 屏蔽\n")
+    sys.path.insert(0, stub_root)
+    logger.warning("AA_RL_BLOCK_VLLM=1：已屏蔽 vllm（空壳包置于 sys.path[0]）")
+    return True
 
 
 def ensure_fsdp_compat() -> bool:
@@ -52,4 +85,8 @@ def ensure_fsdp_compat() -> bool:
 
 
 # 模块导入即生效：任何训练脚本 import 本模块后，再 import trl 就不会崩
+from rl.torch24_compat import ensure_torch24_tensor_facade  # noqa: E402
+
+ensure_torch24_tensor_facade()
 ensure_fsdp_compat()
+ensure_vllm_block()

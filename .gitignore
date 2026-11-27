@@ -48,10 +48,14 @@ output/
 # cc
 .claude/
 
+# docker 离线构建 wheels(见 docker/wheels/README.md)
+docker/wheels/*.whl
+
 # zcode
 .zcode/
 
 # local
 local_docs/
 
-# docs/ 有意入库：docs/ 下 3 个 md 已被跟踪，后续文档也继续入库，勿加忽略规则
+# docker 训练运行时目录(bind mount 宿主侧)
+.dcu-run/
