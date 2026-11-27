@@ -27,6 +27,7 @@ PACKAGE_ROOT = REPO_ROOT / "AgenticArxiv"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
 from tools.figure_analysis_tool import _vlm_answer  # noqa: E402
+from utils.paths import display_path  # noqa: E402
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
@@ -145,7 +146,7 @@ def main() -> None:
 
     payload = {
         "tag": args.tag,
-        "model": args.model if not str(args.model).startswith("/") else "~" + str(args.model).replace(str(Path.home()), "", 1),
+        "model": display_path(args.model),
         "data": data_path.as_posix(),
         "aggregate": aggregate(results),
         "results": results,

@@ -30,12 +30,13 @@ from benchmark.splits import DEFAULT_SPLIT_PATH, load_split
 from benchmark.runner import BenchmarkRunner
 from benchmark.report import BenchmarkReport
 from config import settings
+from utils.paths import scrub_obj
 
 
 def _trace_record(result) -> dict:
     """Keep enough raw data to reproduce both task and router metrics."""
     raw = result.raw_result or {}
-    return {
+    record = {
         "task_id": result.task_id,
         "agent_type": result.agent_type,
         "trial": result.trial,
@@ -50,6 +51,9 @@ def _trace_record(result) -> dict:
         "token_usage": raw.get("token_usage") or {},
         "routing": raw.get("routing") or {"mode": "policy", "decisions": []},
     }
+    # 观察文本里的 local_path 是运行时绝对路径；落盘前脱敏（utils/paths.py）。
+    # 只在持久化层做——工具返回值本身必须保持可解析。
+    return scrub_obj(record)
 
 
 def main():

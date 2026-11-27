@@ -37,6 +37,8 @@ import os as _os
 
 _os.environ.setdefault("STORE_BACKEND", "memory")
 
+from utils.paths import scrub_text  # noqa: E402
+
 
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
@@ -151,6 +153,8 @@ def main() -> None:
                 chain_broke = True
                 break
             obs_text = obs if isinstance(obs, str) else json.dumps(obs, ensure_ascii=False, default=str)
+            # 工具观察里的 local_path 是运行时绝对路径；落盘前脱敏为仓库相对（utils/paths.py）
+            obs_text = scrub_text(obs_text)
             history_text = (
                 f"{history_text}\n\n{decision}\nObservation: {obs_text}".strip()
                 if history_text else f"{decision}\nObservation: {obs_text}"

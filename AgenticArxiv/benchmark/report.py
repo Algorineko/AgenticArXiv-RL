@@ -13,6 +13,7 @@ from benchmark.metrics import (
     TaskMetrics,
     is_strict_success,
 )
+from utils.paths import display_path
 
 
 class BenchmarkReport:
@@ -242,7 +243,7 @@ class BenchmarkReport:
 
         lines = []
         lines.append(f"## Benchmark 对比报告")
-        lines.append(f"模型: {self.model} | 样本数: {len(self.metrics)} | 异常: {len(self.errors)}")
+        lines.append(f"模型: {display_path(self.model)} | 样本数: {len(self.metrics)} | 异常: {len(self.errors)}")
         lines.append("")
 
         # 性能对比表
@@ -448,7 +449,7 @@ class BenchmarkReport:
         """导出 JSON 格式（汇总 + 明细）"""
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         data = {
-            "model": self.model,
+            "model": display_path(self.model),
             "sample_count": len(self.metrics),
             "error_count": len(self.errors),
             "routing_cost_assumption": {

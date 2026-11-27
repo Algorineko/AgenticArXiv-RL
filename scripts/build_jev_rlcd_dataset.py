@@ -48,6 +48,7 @@ from benchmark.metrics import _check_tool_sequence, _extract_tool_sequence  # no
 from benchmark.tasks import get_dependency_chain, get_task_by_id  # noqa: E402
 from benchmark.tasks_expanded import get_expanded_tasks  # noqa: E402
 from tools.bootstrap import require_all_tools  # noqa: E402
+from utils.paths import scrub_text  # noqa: E402
 from tools.tool_registry import registry  # noqa: E402
 
 FINISH = "FINISH"
@@ -388,7 +389,8 @@ class DatasetBuilder:
                         )
                 tool_seen += 1
             blocks.append(
-                history_block(action_text or "{}", str(step.get("observation") or ""))
+                history_block(action_text or "{}",
+                              scrub_text(str(step.get("observation") or "")))
             )
             if name is not None:
                 state_after_last_tool = build_state(

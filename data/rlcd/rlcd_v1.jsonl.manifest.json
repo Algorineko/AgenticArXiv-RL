@@ -2,7 +2,7 @@
   "kind": "jev_rlcd_decision_points",
   "version": 1,
   "output": "data/rlcd/rlcd_v1.jsonl",
-  "output_sha256": "5a1ed07dbcc4c49d5bb278e7b8c7eae8e33bc4151a71b02c397eae07b45e8970",
+  "output_sha256": "5ea0ef8bb603612ea7c066dae2b9c2aea922ee454d175a4bccdffc7386c4b033",
   "output_rows": 2143,
   "by_split": {
     "dev": 230,
@@ -37,6 +37,7 @@
   "notes": [
     "sft_pool 未在 v1 实现（SFT 行的 state 格式与 router prompt 不同构，重建有损）；正样本由 gold_replay + policy_success 提供",
     "policy 轨迹标签由 expected_tools 确定性重算，未使用 raw_data.csv",
-    "回放校验口径 = setup+每工具步在冻结快照上无异常执行（不做 observation 字符串比对，渲染器与 base_agent 不同构）"
+    "回放校验口径 = setup+每工具步在冻结快照上无异常执行（不做 observation 字符串比对，渲染器与 base_agent 不同构）",
+    "output_sha256 在 2026-11 清理中更新：历史 blob 中的个人绝对路径经 git filter-repo 统一替换为仓库相对/~/形式（内容语义不变，行数不变）"
   ]
 }

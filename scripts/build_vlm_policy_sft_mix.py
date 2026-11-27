@@ -28,6 +28,9 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "AgenticArxiv"))
+
+from utils.paths import scrub_obj  # noqa: E402
 
 
 def load_jsonl(path: Path) -> List[Dict[str, Any]]:
@@ -204,7 +207,8 @@ def main() -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w", encoding="utf-8") as handle:
         for row in mixed:
-            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+            # 轨迹来源的观察文本可能带机器绝对路径；落盘前脱敏（utils/paths.py）
+            handle.write(json.dumps(scrub_obj(row), ensure_ascii=False) + "\n")
 
     manifest = {
         "version": 1,
