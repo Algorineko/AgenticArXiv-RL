@@ -76,6 +76,26 @@ class ContrastiveLossDirection(unittest.TestCase):
         loss = jev_scoring.router_contrastive_loss(z, 1.0, 0, [], 0.0)
         self.assertEqual(float(loss), 0.0)
 
+    def test_beta_scales_loss_and_gradient(self):
+        z_low = torch.tensor([1.0, 0.2, -0.5], requires_grad=True)
+        z_high = torch.tensor([1.0, 0.2, -0.5], requires_grad=True)
+        loss_low = jev_scoring.router_contrastive_loss(
+            z_low, beta=0.5, gold_idx=0, negative_idxs=[1, 2], margin=0.1
+        )
+        loss_high = jev_scoring.router_contrastive_loss(
+            z_high, beta=2.5, gold_idx=0, negative_idxs=[1, 2], margin=0.1
+        )
+        expected_high = torch.nn.functional.softplus(
+            -2.5 * (z_high[0] - z_high[[1, 2]] - 0.1)
+        ).mean()
+        torch.testing.assert_close(loss_high, expected_high, rtol=1e-6, atol=1e-6)
+        self.assertLess(float(loss_high.detach()), float(loss_low.detach()))
+        loss_low.backward()
+        loss_high.backward()
+        self.assertNotAlmostEqual(
+            float(z_low.grad[0]), float(z_high.grad[0]), places=4
+        )
+
     def test_ce_prefers_gold(self):
         z_good = torch.tensor([2.0, 0.1, -1.0])
         z_bad = torch.tensor([-1.0, 2.0, 0.1])
@@ -199,7 +219,9 @@ class CandidateScoringConsistency(unittest.TestCase):
         )
         for i, length in enumerate(suffix_lens):
             self.assertAlmostEqual(
-                float(z_sum[i]), float(z_mean[i]) * length, places=5
+                float(z_sum[i].detach()),
+                float(z_mean[i].detach()) * length,
+                places=5,
             )
 
     def test_name_span_scoring_paths_agree(self):
@@ -225,7 +247,9 @@ class CandidateScoringConsistency(unittest.TestCase):
         )
         for i, length in enumerate(suffix_lens):
             self.assertAlmostEqual(
-                float(z_sum[i]), float(z_batch[i]) * (length - starts[i]), places=5
+                float(z_sum[i].detach()),
+                float(z_batch[i].detach()) * (length - starts[i]),
+                places=5,
             )
 
     def test_name_token_starts_char_tokenizer(self):
@@ -235,6 +259,37 @@ class CandidateScoringConsistency(unittest.TestCase):
         )
         # 字符级 tokenizer 有精确边界：start = len("Next tool: ")
         self.assertEqual(set(starts), {len("Next tool: ")})
+
+    def test_name_token_starts_includes_bpe_boundary_token(self):
+        # 模拟 BPE 把前缀尾空格并进候选名首 token（如 " get"、" FINISH"）
+        pieces = {
+            "Next tool: get_papers": ["Next", " tool", ":", " get", "_papers"],
+            "Next tool: FINISH": ["Next", " tool", ":", " FINISH"],
+        }
+
+        class _MergingBPETokenizer:
+            def __init__(self):
+                self.vocab = {}
+                for tokens in pieces.values():
+                    for tok in tokens:
+                        self.vocab.setdefault(tok, len(self.vocab) + 1)
+                self.inv = {i: tok for tok, i in self.vocab.items()}
+
+            def __call__(self, text, add_special_tokens=False):
+                return {"input_ids": [self.vocab[t] for t in pieces[text]]}
+
+            def decode(self, ids):
+                return "".join(self.inv[int(i)] for i in ids)
+
+        tokenizer = _MergingBPETokenizer()
+        suffixes = ["Next tool: get_papers", "Next tool: FINISH"]
+        starts = jev_scoring.name_token_starts(tokenizer, suffixes, "Next tool: ")
+        # 下标 3 对应跨界 token（" get" / " FINISH"），应纳入打分而非丢弃
+        self.assertEqual(starts, [3, 3])
+        self.assertEqual(
+            jev_scoring.name_token_starts(tokenizer, suffixes, ""),
+            [0, 0],
+        )
 
     def test_decision_distribution_sums_to_one(self):
         z = torch.tensor([0.2, 0.8, -0.1])
@@ -488,10 +543,12 @@ class BuilderPureFunctions(unittest.TestCase):
 
     def test_gold_rows_end_with_finish(self):
         """gold 链的决策点数 = len(expected_tools) + 1（链尾 FINISH）。"""
-        # 该行为由 DatasetBuilder.gold_rows 的循环结构保证，这里用
-        # 离线快照做一次真实小回放（snapshot 是仓库冻结资产，CPU 可跑）。
+        # 使用仓库追踪的离线快照 fixture，保证 CI 裸环境可跑。
         builder = self.builder.DatasetBuilder(
-            snapshot_path=REPO_ROOT / "data" / "mock_arxiv_snapshot.json",
+            snapshot_path=PACKAGE_ROOT
+            / "tests"
+            / "fixtures"
+            / "jev_integration_snapshot.json",
             split_file=REPO_ROOT / "data" / "splits" / "v3_81.json",
             max_state_chars=12000,
             replay_check=True,
@@ -505,6 +562,97 @@ class BuilderPureFunctions(unittest.TestCase):
             all(json.dumps(r["state_text"], ensure_ascii=False) for r in rows)
         )
         self.assertNotIn("expected_tools", rows[0]["state_text"])
+
+    def test_trace_rows_handles_json_wrapped_finish(self):
+        """JSON 外壳包装的 FINISH 不应被误判成工具步导致 IndexError。"""
+        builder = self.builder.DatasetBuilder(
+            snapshot_path=PACKAGE_ROOT
+            / "tests"
+            / "fixtures"
+            / "jev_integration_snapshot.json",
+            split_file=REPO_ROOT / "data" / "splits" / "v3_81.json",
+            max_state_chars=12000,
+            replay_check=True,
+        )
+        trace = {
+            "task_id": "search_AI_1d_3",
+            "history": [
+                {
+                    "action": json.dumps(
+                        {
+                            "name": "get_recently_submitted_cs_papers",
+                            "args": {"aspect": "AI", "days": 1, "max_results": 3},
+                        }
+                    ),
+                    "observation": "ok",
+                },
+                {
+                    "action": json.dumps({"name": "FINISH", "args": {}}),
+                    "observation": "done",
+                },
+            ],
+        }
+        positives, negatives, accepted = builder.trace_rows(trace)
+        self.assertTrue(accepted)
+        self.assertEqual(negatives, [])
+        self.assertEqual(
+            [r["gold_tool"] for r in positives],
+            ["get_recently_submitted_cs_papers", "FINISH"],
+        )
+
+
+class RouterDatasetAlignment(unittest.TestCase):
+    def test_skipped_long_prompts_stay_aligned_with_rows(self):
+        from rl.train_jev_rlcd import RouterDataset
+
+        tools = [
+            {"name": "search_arxiv_papers", "description": "关键词检索"},
+            {"name": "download_arxiv_pdf", "description": "下载 PDF"},
+        ]
+        suffixes = candidate_suffix_texts(candidate_names(tools))
+
+        class _StubChatTokenizer(_StubTokenizer):
+            def apply_chat_template(
+                self, messages, add_generation_prompt=True, tokenize=True
+            ):
+                content = messages[0]["content"]
+                if "OVER_LIMIT" in content:
+                    return [1] * 9000
+                return [1, 2, 3]
+
+        rows = [
+            {
+                "decision_id": "d1",
+                "task_text": "正常任务 1",
+                "state_text": "s1",
+                "gold_tool": "search_arxiv_papers",
+            },
+            {
+                "decision_id": "d2",
+                "task_text": "OVER_LIMIT",
+                "state_text": "s2",
+                "gold_tool": "download_arxiv_pdf",
+            },
+            {
+                "decision_id": "d3",
+                "task_text": "正常任务 3",
+                "state_text": "s3",
+                "gold_tool": "FINISH",
+            },
+        ]
+        dataset = RouterDataset(
+            rows,
+            tokenizer=_StubChatTokenizer(suffixes),
+            tools=tools,
+            max_state_chars=12000,
+            desc="test",
+        )
+        self.assertEqual(len(dataset), 2)
+        self.assertEqual([r["decision_id"] for r in dataset.rows], ["d1", "d3"])
+        self.assertEqual(
+            [dataset.names[idx] for idx in dataset.gold_idx],
+            ["search_arxiv_papers", "FINISH"],
+        )
 
 
 if __name__ == "__main__":

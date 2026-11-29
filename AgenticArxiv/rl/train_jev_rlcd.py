@@ -103,7 +103,7 @@ class RouterDataset:
         max_state_chars: int,
         desc: str,
     ) -> None:
-        self.rows = rows
+        self.rows: List[dict] = []
         self.names = [
             str(tool.get("name") or "") for tool in tools
         ] + ["FINISH"]
@@ -139,6 +139,7 @@ class RouterDataset:
             if not ids or len(ids) > 8192:
                 skipped += 1
                 continue
+            self.rows.append(row)
             self.prompt_ids.append(list(ids))
             self.gold_idx.append(expected_index(self.names, str(row["gold_tool"])))
             negatives = []
@@ -346,13 +347,13 @@ def main(argv: Optional[List[str]] = None) -> None:
     best = {"score": -1.0, "state": None, "eval": None}
     no_improve = 0
     micro = 0
-    loss_ce_avg = loss_c_avg = grad_avg = 0.0
+    loss_ce_avg = loss_c_avg = 0.0
     eval_history: List[Dict[str, Any]] = []
     started = time.time()
     device = torch.device("cuda")
 
     def run_eval(tag: str) -> Dict[str, Any]:
-        nonlocal best, no_improve
+        nonlocal no_improve
         result = evaluate(
             model, eval_set, eval_indices, device,
             tau=args.tau, scoring=args.scoring, agg=args.agg,
@@ -435,15 +436,14 @@ def main(argv: Optional[List[str]] = None) -> None:
                 )
                 optimizer.step()
                 optimizer.zero_grad(set_to_none=True)
-                grad_avg += grad_norm
                 log_event({
                     "type": "train", "micro": micro, "optim": optim_step,
                     "loss_ce": round(loss_ce_avg / args.grad_accum, 6),
                     "loss_contrastive": round(loss_c_avg / args.grad_accum, 6),
-                    "grad_norm": round(grad_avg / args.grad_accum, 4),
+                    "grad_norm": round(grad_norm, 4),
                     "lr": lr, "epoch": epoch,
                 })
-                loss_ce_avg = loss_c_avg = grad_avg = 0.0
+                loss_ce_avg = loss_c_avg = 0.0
                 if optim_step % 20 == 0:
                     peak = max(
                         torch.cuda.max_memory_allocated(i) / 2**30

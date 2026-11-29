@@ -106,6 +106,9 @@ def name_token_starts(
     starts: List[int] = []
     for text in suffix_texts:
         ids = tokenizer(text, add_special_tokens=False)["input_ids"]
+        if not prefix_text:
+            starts.append(0)
+            continue
         start = len(ids)  # 兜底：找不到边界就退化为全后缀
         for cut in range(1, len(ids) + 1):
             decoded = tokenizer.decode(ids[:cut])
@@ -113,7 +116,7 @@ def name_token_starts(
                 start = cut
                 break
             if len(decoded) > len(prefix_text):
-                start = cut
+                start = cut - 1
                 break
         starts.append(start)
     return starts
@@ -254,7 +257,9 @@ def router_contrastive_loss(
         return torch.zeros((), device=z.device, dtype=z.dtype)
     gold_z = z[gold_idx]
     neg_z = z[list(negative_idxs)]
-    return F.soft_margin_loss(gold_z - neg_z - margin, torch.ones_like(neg_z))
+    return F.soft_margin_loss(
+        beta * (gold_z - neg_z - margin), torch.ones_like(neg_z)
+    )
 
 
 def decision_from_z(

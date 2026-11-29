@@ -44,11 +44,15 @@ PACKAGE_ROOT = REPO_ROOT / "AgenticArxiv"
 sys.path.insert(0, str(PACKAGE_ROOT))
 
 from agents.prompt_templates import build_visible_setup_context  # noqa: E402
-from benchmark.metrics import _check_tool_sequence, _extract_tool_sequence  # noqa: E402
+from benchmark.metrics import (  # noqa: E402
+    _check_tool_sequence,
+    _extract_tool_sequence,
+    _parse_tool_action,
+)
 from benchmark.tasks import get_dependency_chain, get_task_by_id  # noqa: E402
 from benchmark.tasks_expanded import get_expanded_tasks  # noqa: E402
 from tools.bootstrap import require_all_tools  # noqa: E402
-from utils.paths import scrub_text  # noqa: E402
+from utils.paths import display_path, scrub_text  # noqa: E402
 from tools.tool_registry import registry  # noqa: E402
 
 FINISH = "FINISH"
@@ -438,14 +442,8 @@ class DatasetBuilder:
 
     @staticmethod
     def _parse_action(action_text: str) -> Optional[Dict[str, Any]]:
-        text = (action_text or "").strip()
-        if not text or text.upper() in {"FINISH", "FORCE_STOP", "ERROR"}:
-            return None
-        try:
-            parsed = json.loads(text)
-        except json.JSONDecodeError:
-            return None
-        if not isinstance(parsed, dict) or not parsed.get("name"):
+        parsed = _parse_tool_action(action_text)
+        if not parsed or not str(parsed.get("name") or "").strip():
             return None
         return parsed
 
@@ -632,7 +630,7 @@ def main() -> None:
     manifest = {
         "kind": "jev_rlcd_decision_points",
         "version": 1,
-        "output": str(output_path.relative_to(REPO_ROOT)),
+        "output": display_path(output_path),
         "output_sha256": hashlib.sha256(
             output_path.read_bytes()
         ).hexdigest(),
