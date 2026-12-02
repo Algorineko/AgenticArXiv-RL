@@ -419,6 +419,41 @@ def resolve_dynamic_sampling_option(
     return bool(dynamic_sampling)
 
 
+def load_reward_config(path: str):
+    """读取 --reward_config 文件，返回 (绝对路径, 基础权重覆盖)。
+
+    文件须为 JSON 对象，且带非空的 ``weights`` 字段；缺字段、未知分量、
+    负数或非有限值、合并后总权重为 0 都直接报错——静默回落到默认权重
+    会让消融各组悄悄训练成同一个配置。
+    """
+    config_path = Path(path)
+    if not config_path.is_absolute():
+        config_path = REPO_ROOT / config_path
+    if not config_path.exists():
+        raise SystemExit(f"❌ reward_config 不存在: {config_path}")
+    try:
+        payload = json.loads(config_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"❌ reward_config 不是合法 JSON: {config_path}: {exc}") from exc
+    weights = payload.get("weights") if isinstance(payload, dict) else None
+    if not isinstance(weights, dict) or not weights:
+        raise SystemExit(f"❌ reward_config 缺少非空的 weights 对象: {config_path}")
+
+    defaults = RewardCalculator().get_weights()
+    unknown = sorted(set(weights) - set(defaults))
+    if unknown:
+        raise SystemExit(f"❌ reward_config 含未知奖励分量 {unknown}，可选 {sorted(defaults)}")
+    parsed = {}
+    for name, value in weights.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value) or value < 0:
+            raise SystemExit(f"❌ reward_config 权重 {name}={value!r} 须为非负有限数")
+        parsed[name] = float(value)
+    if sum({**defaults, **parsed}.values()) <= 0:
+        raise SystemExit("❌ reward_config 合并后所有权重为 0，奖励无定义")
+    return config_path, parsed
+
+
 def main(
     model: str = "outputs/dpo/final",
     output_dir: str = "outputs/grpo",
@@ -620,32 +655,14 @@ def main(
     # structured completions 已携带真实 tool observations，不在 reward 端重复执行。
     tracker = RewardComponentTracker()
     reward_calc = _build_reward_calculator(reward_curriculum_steps)
-    # Load custom reward weights configuration (if provided)
-    custom_reward_weights = None
+    reward_config_path = None
     if reward_config:
-        reward_config_path = Path(reward_config)
-        if not reward_config_path.is_absolute():
-            reward_config_path = REPO_ROOT / reward_config_path
-        if not reward_config_path.exists():
-            raise SystemExit(f"❌ reward_config file does not exist: {reward_config_path}")
-        
-        print(f"📋 Loading custom reward weights configuration: {reward_config_path}")
-        with open(reward_config_path, encoding="utf-8") as f:
-            config = json.load(f)
-            custom_reward_weights = config.get("weights")
-            if custom_reward_weights:
-                print(f"   format={custom_reward_weights.get('format', 1.0)}, "
-                      f"tool={custom_reward_weights.get('tool', 3.0)}, "
-                      f"argument={custom_reward_weights.get('argument', 2.0)}, "
-                      f"process={custom_reward_weights.get('process', 1.0)}, "
-                      f"outcome={custom_reward_weights.get('outcome', 3.0)}")
-
-    initial_weights = reward_calc.schedule(training_step=0)
-    
-    # Apply custom weights (if provided)
-    if custom_reward_weights:
+        reward_config_path, custom_reward_weights = load_reward_config(reward_config)
+        print(f"📋 自定义奖励权重: {reward_config_path}")
+        # 必须在 schedule(0) 之前生效，否则日志与 manifest 记录的仍是默认权重
         reward_calc.set_weights(custom_reward_weights)
-        print("✅ Applied custom reward weights")
+        print(f"   base_weights={reward_calc.get_weights()}")
+    initial_weights = reward_calc.schedule(training_step=0)
     print(
         "⚖️  奖励课程: "
         f"curriculum_steps={reward_curriculum_steps}, initial_weights={initial_weights}"
@@ -934,6 +951,8 @@ def main(
             else {"enabled": False}
         ),
         "reward_curriculum_steps": reward_curriculum_steps,
+        "reward_config": str(reward_config_path) if reward_config_path else None,
+        "base_reward_weights": reward_calc.get_weights(),
         "initial_reward_weights": dataclasses.asdict(initial_weights),
         "rollout_audit": (
             {
@@ -989,7 +1008,8 @@ def main(
             )
 
 
-if __name__ == "__main__":
+def build_parser() -> argparse.ArgumentParser:
+    """GRPO 训练的命令行参数（单独成函数，便于测试调用方拼出的命令）。"""
     p = argparse.ArgumentParser(description="GRPO 训练")
     p.add_argument("--model", default="outputs/dpo/final")
     p.add_argument("--output_dir", default="outputs/grpo")
@@ -1003,6 +1023,12 @@ if __name__ == "__main__":
         "--reward_curriculum_steps", type=int, default=30,
         help="奖励课程持续步数。默认30保持历史实验兼容；SFT后直接优化工具、参数和结果时"
              "显式传0，从第一步启用完整语义权重。该值会写入training_manifest.json",
+    )
+    p.add_argument(
+        "--reward_config", default=None,
+        help="JSON 文件，其 weights 字段覆盖五个奖励分量的基础权重（format/tool/"
+             "argument/process/outcome，可只给一部分）；课程缩放仍按 "
+             "--reward_curriculum_steps 作用其上。scripts/ablation_reward_weights.py 用它",
     )
     p.add_argument("--num_generations", type=int, default=4)
     p.add_argument(
@@ -1155,4 +1181,8 @@ if __name__ == "__main__":
         "--rollout_trace_max_samples", type=int, default=0,
         help="最多写入多少条原始 rollout（0=全部）；摘要统计始终覆盖全部样本",
     )
-    main(**vars(p.parse_args()))
+    return p
+
+
+if __name__ == "__main__":
+    main(**vars(build_parser().parse_args()))
