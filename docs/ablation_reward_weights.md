@@ -114,6 +114,9 @@ python -m AgenticArxiv.rl.build_snapshot  # 如需更新
 ### 3.2 运行实验
 
 ```bash
+# 先只生成配置并打印每组的训练 / 评测命令（不需要 GPU）
+python scripts/ablation_reward_weights.py --dry_run
+
 # 运行所有 9 组实验
 python scripts/ablation_reward_weights.py --base_model outputs/sft/final
 
@@ -123,24 +126,49 @@ python scripts/ablation_reward_weights.py --quick_test
 # 仅运行特定实验组
 python scripts/ablation_reward_weights.py --experiments baseline uniform outcome_only
 
-# Dry run 模式（仅验证配置）
-python scripts/ablation_reward_weights.py --dry_run
+# 多种子：每个种子单独一个输出目录
+python scripts/ablation_reward_weights.py --seed 43 --output_dir artifacts/ablation_reward_weights/s43
+
+# 透传训练超参（例如对齐 docs/rl_paradigm_comparison.md 的公共配方并记录曲线）
+python scripts/ablation_reward_weights.py \
+  --train_args "--lr 5e-6 --beta 0.1 --max_turns 6 --batch_size 16 --report_to tensorboard"
+
+# 只汇总已有评测结果
+python scripts/ablation_reward_weights.py --summarize_only
 ```
+
+每组先调用 `rl/train_grpo.py`（`--reward_config <组目录>/config.json` 覆盖五个基础权重，
+课程缩放按 `--reward_curriculum_steps` 作用其上），再用 `benchmark/run_benchmark.py`
+在四个切分上评测训练产物。默认口径：
+
+| 项 | 默认值 |
+|---|---|
+| 训练切分 | `data/splits/v6_grpo_train.json:rl_train`（33 条冻结信号任务） |
+| 评测切分 | `v6_grpo_train.json:rl_train`、`v3_81.json:dev` / `iid_test` / `ood_test` |
+| 评测方式 | `--agents regex --backend transformers --offline --repeat 3 --seed 45` |
+| 汇总指标 | strict pass^3（按任务估计后平均）与 regex agent 的 strict 成功率、完成率、工具 / 参数准确率、虚假完成率 |
+
+训练与评测都需要先用 `python -m AgenticArxiv.rl.build_snapshot` 生成离线快照
+`data/mock_arxiv_snapshot.json`。单次训练或评测默认不设超时（`--timeout` 可设秒数）。
 
 ### 3.3 输出结构
 
 ```
 artifacts/ablation_reward_weights/
-├── experiments_meta.json          # 实验元信息
-├── ablation_summary.json          # 汇总结果
+├── experiments_meta.json          # 实验元信息（含每组实际执行的命令）
+├── ablation_summary.json          # 汇总结果（每组 × 每个评测切分）
 ├── baseline/
-│   ├── config.json                # 权重配置
+│   ├── config.json                # 权重配置（--reward_config 读取 weights 字段）
 │   ├── training.log               # 训练日志
-│   ├── eval.log                   # 评测日志
-│   ├── final/                     # 训练后的模型
+│   ├── final/                     # 训练后的模型（含 training_manifest.json）
 │   └── eval/
-│       ├── summary.json           # 评测指标
-│       └── traces.jsonl           # 轨迹记录
+│       ├── rl_train/
+│       │   ├── eval.log           # 评测日志
+│       │   ├── summary.json       # 评测指标与逐次明细
+│       │   └── traces.jsonl       # 轨迹记录
+│       ├── dev/
+│       ├── iid_test/
+│       └── ood_test/
 ├── uniform/
 │   └── ...
 └── ...
@@ -286,12 +314,13 @@ print(f"t-statistic: {t_stat:.4f}, p-value: {p_value:.4f}")
 # 实验执行
 cd AgenticArXiv-RL/
 source .venv/bin/activate
-python scripts/ablation_reward_weights.py --base_model outputs/sft/final --num_steps 100
+python scripts/ablation_reward_weights.py --base_model outputs/sft/final --num_steps 100 \
+  --train_args "--report_to tensorboard"
 
-# 结果分析（汇总脚本待实现；当前可直接读 artifacts/ablation_reward_weights/ 下的 JSONL 与 TensorBoard）
-python scripts/visualize_ablation_results.py artifacts/ablation_reward_weights/
+# 结果汇总（写 ablation_summary.json 并打印每组四切分的 strict pass^3）
+python scripts/ablation_reward_weights.py --summarize_only
 
-# TensorBoard 可视化
+# TensorBoard 可视化（需训练时传 --report_to tensorboard）
 tensorboard --logdir artifacts/ablation_reward_weights/
 ```
 

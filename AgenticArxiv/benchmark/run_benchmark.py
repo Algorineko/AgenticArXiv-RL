@@ -56,7 +56,8 @@ def _trace_record(result) -> dict:
     return scrub_obj(record)
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
+    """benchmark 的命令行参数（单独成函数，便于测试调用方拼出的命令）。"""
     parser = argparse.ArgumentParser(description="AgenticArxiv Benchmark — 三种 Agent 模式对比测试")
     parser.add_argument(
         "--agents", nargs="+",
@@ -144,7 +145,12 @@ def main():
             "（指代形态、可选参数、跨步状态、多跳链路、负向约束、不可行请求）"
         ),
     )
-    args = parser.parse_args()
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
     if args.backend == "transformers" and not args.model:
         parser.error("--backend transformers 必须同时提供 --model 本地模型目录")
 
