@@ -493,11 +493,26 @@ def make_multiturn_gkd_trainer(gkd_trainer_class: type) -> type:
                 )
 
             shifted_labels = inputs["labels"][:, 1:]
-            if not bool((shifted_labels != IGNORE_INDEX).any()):
+            batch_idx, token_idx = (shifted_labels != IGNORE_INDEX).nonzero(as_tuple=True)
+            if batch_idx.numel() == 0:
                 raise RuntimeError("Multi-turn OPD loss mask contains no assistant targets")
+
+            # GKD averages over valid tokens. Each shifted label at t uses
+            # logit t. Avoid copying both logits when most targets are valid.
+            if batch_idx.numel() < 0.75 * shifted_labels.numel():
+                student_logits = student_outputs.logits[batch_idx, token_idx].unsqueeze(0)
+                teacher_logits = teacher_outputs.logits[batch_idx, token_idx].unsqueeze(0)
+                shifted_labels = shifted_labels[batch_idx, token_idx].unsqueeze(0)
+                del teacher_outputs
+                if not return_outputs:
+                    student_outputs = None
+            else:
+                student_logits = student_outputs.logits[:, :-1, :]
+                teacher_logits = teacher_outputs.logits[:, :-1, :]
+
             loss = self.generalized_jsd_loss(
-                student_logits=student_outputs.logits[:, :-1, :],
-                teacher_logits=teacher_outputs.logits[:, :-1, :],
+                student_logits=student_logits,
+                teacher_logits=teacher_logits,
                 labels=shifted_labels,
                 beta=self.beta,
             )
