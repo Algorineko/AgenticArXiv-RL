@@ -280,6 +280,67 @@ class NonContiguousLossMaskTest(unittest.TestCase):
         def forward(self, **kwargs):
             return SimpleNamespace(logits=self.values)
 
+    def test_compute_loss_packs_only_assistant_targets(self):
+        from unittest.mock import Mock
+
+        trainer = object.__new__(make_multiturn_gkd_trainer(self.FakeGKD))
+        trainer.generalized_jsd_loss = Mock(wraps=trainer.generalized_jsd_loss)
+        trainer.beta = 1.0
+        student = self.LogitModel(torch.arange(20).reshape(2, 5, 2).tolist())
+        teacher = self.LogitModel(torch.arange(20, 0, -1).reshape(2, 5, 2).tolist())
+        teacher.requires_grad_(False)
+        trainer.teacher_model = teacher
+        mask = IGNORE_INDEX
+        inputs = {
+            "input_ids": torch.tensor([[0, 1, 0, 0, 0], [1, 0, 1, 0, 0]]),
+            "attention_mask": torch.tensor([[1, 1, 1, 1, 1], [1, 1, 1, 0, 0]]),
+            "labels": torch.tensor([
+                [mask, 1, mask, mask, 0], [mask, mask, 1, mask, mask],
+            ]),
+        }
+        loss, outputs = trainer.compute_loss(student, inputs, return_outputs=True)
+        packed = trainer.generalized_jsd_loss.call_args.kwargs
+        self.assertEqual(packed["labels"].tolist(), [[1, 0, 1]])
+        self.assertIs(outputs.logits, student.values)
+        positions = ([0, 0, 1], [0, 3, 1])
+        s = student.values[positions]
+        t = teacher.values[positions]
+        torch.testing.assert_close(packed["student_logits"], s.unsqueeze(0))
+        torch.testing.assert_close(packed["teacher_logits"], t.unsqueeze(0))
+        torch.testing.assert_close(loss, (s - t).square().sum(-1).mean())
+
+    def test_dense_targets_keep_the_shifted_logits_view(self):
+        from unittest.mock import Mock
+
+        trainer = object.__new__(make_multiturn_gkd_trainer(self.FakeGKD))
+        trainer.generalized_jsd_loss = Mock(wraps=trainer.generalized_jsd_loss)
+        trainer.beta = 1.0
+        student = self.LogitModel(torch.arange(20).reshape(2, 5, 2).tolist())
+        trainer.teacher_model = self.LogitModel(torch.zeros(2, 5, 2).tolist())
+        labels = torch.tensor([[IGNORE_INDEX, IGNORE_INDEX, 1, 0, 1]] * 2)
+        inputs = {
+            "input_ids": labels.clamp_min(0),
+            "attention_mask": torch.ones_like(labels),
+            "labels": labels,
+        }
+        loss = trainer.compute_loss(student, inputs)
+        dense = trainer.generalized_jsd_loss.call_args.kwargs
+        self.assertEqual(dense["student_logits"].data_ptr(), student.values.data_ptr())
+        torch.testing.assert_close(dense["labels"], labels[:, 1:])
+        torch.testing.assert_close(loss, student.values[:, 1:4].square().sum(-1).mean())
+
+    def test_compute_loss_rejects_empty_shifted_mask(self):
+        trainer = object.__new__(make_multiturn_gkd_trainer(self.FakeGKD))
+        student = self.LogitModel([[[0.0, 1.0], [1.0, 0.0]]])
+        trainer.teacher_model = self.LogitModel([[[1.0, 0.0], [0.0, 1.0]]])
+        inputs = {
+            "input_ids": torch.tensor([[1, 0]]),
+            "attention_mask": torch.ones(1, 2, dtype=torch.long),
+            "labels": torch.tensor([[1, IGNORE_INDEX]]),
+        }
+        with self.assertRaisesRegex(RuntimeError, "no assistant targets"):
+            trainer.compute_loss(student, inputs)
+
     def test_compute_loss_uses_only_shifted_assistant_positions(self):
         trainer_class = make_multiturn_gkd_trainer(self.FakeGKD)
         trainer = object.__new__(trainer_class)
