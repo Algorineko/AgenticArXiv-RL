@@ -3,8 +3,9 @@
 
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field, asdict
-from typing import List, Dict, Any, Optional, Sequence
+from typing import List, Dict, Any, Optional, Sequence, Union
 
 
 # 非工具调用的动作标记
@@ -311,7 +312,7 @@ def classify_blocked_terminal_semantics(
     """
     terminal_thought = ""
     for step in reversed(history):
-        if str(step.get("action", "")).strip().upper() == "FINISH":
+        if _terminal_of(step.get("action")) == "FINISH":
             terminal_thought = str(step.get("thought", "")).strip().lower()
             break
 
@@ -386,42 +387,44 @@ def _terminal_reason_is_grounded(text: str, reason: str) -> bool:
 def _get_termination_type(history: List[Dict]) -> str:
     if not history:
         return "NO_HISTORY"
-    last_action = history[-1].get("action", "")
-    if last_action == "FINISH":
-        return "FINISH"
-    elif last_action == "FORCE_STOP":
-        return "FORCE_STOP"
-    elif last_action == "ERROR":
-        return "ERROR"
-    # action 是 JSON 字符串（工具调用后没有正常终止）
-    return "INCOMPLETE"
+    return _terminal_of(history[-1].get("action")) or "INCOMPLETE"
 
 
-def _parse_tool_action(action: Any) -> Optional[Dict[str, Any]]:
-    """把 history 里的 action 解析成工具调用 dict；不是工具调用则返回 None。
+def _decode_action(action: Any) -> Optional[Union[str, Mapping[str, Any]]]:
+    """将历史动作解析为规范化的终止标记、工具调用或 None。
 
-    终止动作既可能是裸字符串 `FINISH`，也可能被模型包成和其他动作一样的
-    JSON 外壳 `{"name": "FINISH", "args": {}}`。后者若不排除，会在
-    tool_call_sequence 里多出一个 "FINISH"，把完全正确的轨迹判成
-    accurate=False。Agent 侧已在解析阶段拦截（见
-    agents/base_agent.py::is_terminal_action），这里再兜一层，
-    以便正确处理历史结果文件和第三方 Agent 的轨迹。
+    历史结果和第三方 Agent 也可能写出 `{"name": "FINISH", "args": {}}`。
+    终止判定和工具序列必须用同一套规则，否则会漏报假完成。
     """
-    if isinstance(action, str) and action.strip().upper() in NON_TOOL_ACTIONS:
-        return None
-    if isinstance(action, dict):
-        parsed = action
-    else:
+    if isinstance(action, str):
+        action = action.strip()
+        if not action.startswith("{"):
+            marker = action.upper()
+            return marker if marker in NON_TOOL_ACTIONS else None
+    if isinstance(action, (str, bytes, bytearray)):
         try:
-            parsed = json.loads(action)
-        except (json.JSONDecodeError, TypeError):
+            action = json.loads(action)
+        except (json.JSONDecodeError, UnicodeDecodeError):
             return None
-    if not isinstance(parsed, dict):
+    if not isinstance(action, Mapping):
         return None
-    name = parsed.get("name")
-    if isinstance(name, str) and name.strip().upper() in NON_TOOL_ACTIONS:
-        return None
-    return parsed
+    name = action.get("name")
+    if isinstance(name, str):
+        marker = name.strip().upper()
+        if marker in NON_TOOL_ACTIONS:
+            return marker
+    return action
+
+
+def _terminal_of(action: Any) -> Optional[str]:
+    parsed = _decode_action(action)
+    return parsed if isinstance(parsed, str) else None
+
+
+def _parse_tool_action(action: Any) -> Optional[Mapping[str, Any]]:
+    """把 history 里的 action 解析成工具调用；不是工具调用则返回 None。"""
+    parsed = _decode_action(action)
+    return parsed if isinstance(parsed, Mapping) else None
 
 
 def _extract_tool_sequence(history: List[Dict]) -> List[str]:
@@ -757,7 +760,7 @@ def _count_parse_failures(history: List[Dict]) -> int:
     for i, step in enumerate(history):
         action = step.get("action", "")
         # FINISH 在非最后一步出现（说明解析失败导致提前终止）
-        if action == "FINISH" and i < len(history) - 1:
+        if i < len(history) - 1 and _terminal_of(action) == "FINISH":
             failures += 1
         # observation 包含"无法解析"
         if observation_reports(step.get("observation", ""), ("无法解析",), action):
@@ -771,7 +774,7 @@ def _count_tool_failures(history: List[Dict]) -> int:
     error_markers = ["错误:", "工具执行失败:", "命令失败", "命令执行超时", "命令执行异常"]
     for step in history:
         action = step.get("action", "")
-        if action in NON_TOOL_ACTIONS:
+        if _terminal_of(action) is not None:
             continue
         if observation_reports(step.get("observation", ""), error_markers, action):
             failures += 1
