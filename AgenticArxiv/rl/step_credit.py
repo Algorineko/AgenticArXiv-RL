@@ -34,11 +34,11 @@ if PACKAGE_ROOT not in sys.path:
     sys.path.insert(0, PACKAGE_ROOT)
 
 from benchmark.metrics import (  # noqa: E402
-    NON_TOOL_ACTIONS,
     _count_tool_failures,
     _match_arg_value,
     _parse_tool_action,
     _same_paper,
+    _terminal_of,
     classify_blocked_terminal_semantics,
     observation_reports,
     resolved_paper_id,
@@ -55,27 +55,6 @@ CORRECT, WRONG, OFF_PREFIX = "correct", "wrong", "off_prefix"
 
 
 # --------------------------------------------------------------------- 动作键
-def _terminal_of(action: Any) -> Optional[str]:
-    """识别终止动作，兼容裸字符串和 JSON 外壳两种写法。"""
-    if isinstance(action, str):
-        text = action.strip()
-        if text.upper() in NON_TOOL_ACTIONS:
-            return text.upper()
-        try:
-            parsed = json.loads(text)
-        except (json.JSONDecodeError, TypeError):
-            return None
-    elif isinstance(action, Mapping):
-        parsed = action
-    else:
-        return None
-    if isinstance(parsed, Mapping):
-        name = parsed.get("name")
-        if isinstance(name, str) and name.strip().upper() in NON_TOOL_ACTIONS:
-            return name.strip().upper()
-    return None
-
-
 def _is_parse_failure(step: Mapping[str, Any]) -> bool:
     action = step.get("action", "")
     return bool(step.get("parse_failed")) or action == PARSE_ERROR_KEY or observation_reports(

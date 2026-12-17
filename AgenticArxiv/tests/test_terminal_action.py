@@ -23,7 +23,7 @@ import unittest
 
 from agents.base_agent import TERMINAL_ACTIONS, is_terminal_action
 from agents.agent_engine import ReActAgent
-from benchmark.metrics import _check_tool_sequence, _extract_tool_sequence
+from benchmark.metrics import _extract_tool_sequence, extract_metrics, is_strict_success
 
 
 def _step(action, observation=""):
@@ -94,15 +94,56 @@ class MetricsTerminalActionTest(unittest.TestCase):
 
     def test_correct_trajectory_is_no_longer_judged_inaccurate(self):
         # 实测样本 ref_stress_image_restoration/regex：正确完成却被判 False
-        history = [
-            _step(json.dumps({"name": "download_arxiv_pdf", "args": {"ref": 1}})),
-            _step(self.FINISH_JSON),
-        ]
-        self.assertTrue(
-            _check_tool_sequence(
-                _extract_tool_sequence(history), ["download_arxiv_pdf"]
-            )
-        )
+        task = {"id": "download", "expected_tools": ["download_arxiv_pdf"]}
+        download = _step(json.dumps({"name": "download_arxiv_pdf", "args": {"ref": 1}}))
+        for action in (
+            "FINISH", " finish ", self.FINISH_JSON, {"name": " Finish "},
+            f"\u3000{self.FINISH_JSON}\u3000",
+        ):
+            with self.subTest(action=action):
+                result = {"history": [download, _step(action)]}
+                metrics = extract_metrics(task, result, "regex", 0)
+                self.assertEqual(metrics.termination_type, "FINISH")
+                self.assertTrue(is_strict_success(metrics))
+
+    def test_wrapped_finish_with_missing_tool_is_a_false_finish(self):
+        task = {"id": "download", "expected_tools": ["download_arxiv_pdf"]}
+        metrics = extract_metrics(task, {"history": [_step(self.FINISH_JSON)]}, "regex", 0)
+        self.assertTrue(metrics.false_finish)
+        self.assertFalse(is_strict_success(metrics))
+
+    def test_wrapped_finish_preserves_blocked_explanation(self):
+        task = {
+            "id": "blocked",
+            "expected_terminal_mode": "blocked",
+            "expected_terminal_reason": "missing_context",
+        }
+        step = _step(self.FINISH_JSON)
+        step["thought"] = "缺少会话上下文，无法确定指代的论文。"
+        metrics = extract_metrics(task, {"history": [step]}, "regex", 0)
+        self.assertTrue(metrics.terminal_semantics_accurate)
+        self.assertTrue(is_strict_success(metrics))
+
+    def test_wrapped_error_is_not_a_tool_failure(self):
+        step = _step({"name": "ERROR"}, "错误: 模型调用失败")
+        metrics = extract_metrics({"id": "error"}, {"history": [step]}, "regex", 0)
+        self.assertEqual(metrics.termination_type, "ERROR")
+        self.assertEqual(metrics.error, step["observation"])
+        self.assertEqual(metrics.tool_exec_failures, 0)
+
+    def test_early_wrapped_finish_is_a_parse_failure(self):
+        history = [_step(self.FINISH_JSON), _step('{"name": "FORCE_STOP"}')]
+        metrics = extract_metrics({"id": "stop"}, {"history": history}, "regex", 0)
+        self.assertEqual(metrics.parse_failures, 1)
+        self.assertEqual(metrics.termination_type, "FORCE_STOP")
+
+    def test_only_a_valid_terminal_action_ends_the_trajectory(self):
+        for action in (
+            '{"name": "FINISH"', {"name": "finish_later"}, {"args": {"name": "FINISH"}}, b"\xff",
+        ):
+            with self.subTest(action=action):
+                metrics = extract_metrics({"id": "t"}, {"history": [_step(action)]}, "regex", 0)
+                self.assertEqual(metrics.termination_type, "INCOMPLETE")
 
 
 if __name__ == "__main__":
