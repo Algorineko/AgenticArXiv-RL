@@ -1,0 +1,3 @@
+core.patch text eol=lf whitespace=-blank-at-eol
+*.csv text eol=lf
+expansion/*.sh text eol=lf

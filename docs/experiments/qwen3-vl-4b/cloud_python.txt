@@ -1,0 +1,2 @@
+3.11.15 (main, Apr 14 2026, 14:28:36) [Clang 22.1.3 ]
+Linux-5.15.0-78-generic-x86_64-with-glibc2.35
